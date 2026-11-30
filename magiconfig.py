@@ -15,6 +15,7 @@ from collections.abc import Collection, Container, Mapping
 
 __all__ = [
     "ASK",
+    "SPECIFY",
     "CONFIG_DEFAULT_HELP",
     "MagiConfigError",
     "MagiConfig",
@@ -22,6 +23,7 @@ __all__ = [
     "ArgumentParser",
     "import_config",
     "imported",
+    "ArgumentDefaultsRawHelpFormatter",
     "DictAction",
     "arguments",
     "shared",
@@ -30,7 +32,6 @@ __all__ = [
     # re-exported from argparse
     "Action",
     "ArgumentDefaultsHelpFormatter",
-    "ArgumentDefaultsRawHelpFormatter",
     "ArgumentError",
     "ArgumentTypeError",
     "BooleanOptionalAction",
@@ -49,6 +50,8 @@ __all__ = [
 ]
 
 ASK = '==ASK=='
+# type for ConfigObject arguments whose class is specified on the command line or in the parent config
+SPECIFY = '==SPECIFY=='
 CONFIG_DEFAULT_HELP = "name of config file to import"
 
 
@@ -413,7 +416,7 @@ _BASE_ARGUMENTS = dict(
 
 # magiconfig-specific kwargs for add_argument()
 _MAGI_KWARGS = (
-    "config", "source", "obj", "strict", "src", "config_choices", "container", "custom", "prefix", "description",
+    "config", "specify_type", "source", "obj", "strict", "src", "config_choices", "container", "custom", "prefix", "description",
     "config_only", "config_only_help", "transient", "disable",
 )
 
@@ -456,7 +459,7 @@ class ConfigObject:
                 props = []
                 type_arg = kwargs.get("type")
                 if type_arg is not None:
-                    props.append(getattr(type_arg, "__name__", repr(type_arg)))
+                    props.append("specified class" if type_arg is SPECIFY else getattr(type_arg, "__name__", repr(type_arg)))
                 if kwargs.get("required"):
                     props.append("required")
                 elif "default" in kwargs:
@@ -775,13 +778,13 @@ _UNSET = object()
 
 
 class ConfigParser:
-    """A config section (from a config=True or ConfigObject argument), parsed hierarchically:
+    """A config section (from a config (type=MagiConfig) or ConfigObject argument), parsed hierarchically:
     1. base arguments (obj, strict, src)
     2. the config argument itself
     3. the section's arguments, including nested sections
 
     Variants:
-    * typed (action="specify_type"): the ConfigObject class is chosen on the command line or in the parent config,
+    * typed (type=SPECIFY): the ConfigObject class is chosen on the command line or in the parent config,
       and the section's arguments are rebuilt for that class (set_type)
     * container (container=list or dict): a list or dict of ConfigObjects, with one element section per index or key;
       element sections are rebuilt at each parse
@@ -817,7 +820,7 @@ class ConfigParser:
         # for containers: the element class (if not typed) and the default container value
         self.element_type = None
         self.container_default = None
-        # user arguments can be added (via source) only to config=True sections
+        # user arguments can be added (via source) only to config (type=MagiConfig) sections
         self.locked = ctype is not MagiConfig
 
     @property
@@ -841,7 +844,7 @@ class ConfigParser:
     def parse(self, args, inherited, suppress_required):
         """Parse this section from the command line `args`, with an optional value `inherited` from the parent config.
 
-        Returns (value, source, remaining args): the value is a MagiConfig for config=True sections
+        Returns (value, source, remaining args): the value is a MagiConfig for config sections
         or a built object for ConfigObjects; the source is what is written to reproduce it
         (the MagiConfig used to build it, a (class, MagiConfig) tuple for typed args, or a list/dict of those for containers).
         """
@@ -1154,7 +1157,7 @@ class ArgumentParser(_MagiParserBase, argparse.ArgumentParser):
     Additional constructor arguments:
     * basic: add a config arg -C/--config whose values are merged into the result (prefix=False),
       and use it as the default source for subsequent arguments
-    * auto_source: each new config=True arg becomes the default source for subsequent arguments
+    * auto_source: each new config arg (type=MagiConfig) becomes the default source for subsequent arguments
     * help_depth: number of levels of config sections to show in the help (None = all)
     """
     def __init__(self, *args, basic=False, auto_source=False, help_depth=None, **kwargs):
@@ -1220,17 +1223,18 @@ class ArgumentParser(_MagiParserBase, argparse.ArgumentParser):
     def add_argument(self, *args, **kwargs):
         """argparse add_argument(), with additional kwargs for configs and config sections (see README)."""
         magi = {key: kwargs.pop(key) for key in _MAGI_KWARGS if key in kwargs}
-        if not magi and self._default_source is None and not self._creates_section(kwargs, magi):
+        if not magi and self._default_source is None and not self._creates_section(kwargs):
             return super().add_argument(*args, **kwargs)
 
         self._magi_calls.append(("add_argument", args, dict(kwargs, **magi)))
+        self._section_type(kwargs, magi)
         source = magi.pop("source", None)
         if source is not None:
             section = self._find_section(source)
             if section.locked:
                 raise MagiConfigError(f"Arguments cannot be added to ConfigObject section {section.path}")
-        elif not magi.get("config", False) and kwargs.get("action") not in ("help", "version", argparse._HelpAction, argparse._VersionAction):
-            # config=True args always create top-level sections; ConfigObjects are nested in the default source
+        elif kwargs.get("type") is not MagiConfig and kwargs.get("action") not in ("help", "version", argparse._HelpAction, argparse._VersionAction):
+            # config args (type=MagiConfig) always create top-level sections; ConfigObjects are nested in the default source
             section = self._default_source
         else:
             section = None
@@ -1262,12 +1266,23 @@ class ArgumentParser(_MagiParserBase, argparse.ArgumentParser):
         return self._replayed_groups[index].add_argument(*args, **kwargs)
 
     @staticmethod
-    def _creates_section(kwargs, magi):
-        return magi.get("config", False) or _is_config_object(kwargs.get("type")) or kwargs.get("action") == "specify_type"
+    def _section_type(kwargs, magi):
+        """Convert the convenience kwargs config=True and specify_type=True to type=MagiConfig and type=SPECIFY."""
+        for key, value in (("config", MagiConfig), ("specify_type", SPECIFY)):
+            if magi.pop(key, False):
+                if kwargs.get("type", value) is not value:
+                    name = "SPECIFY" if kwargs["type"] is SPECIFY else getattr(kwargs["type"], "__name__", kwargs["type"])
+                    raise MagiConfigError(f"{key}=True cannot be combined with type={name}")
+                kwargs["type"] = value
+
+    @staticmethod
+    def _creates_section(kwargs):
+        type_arg = kwargs.get("type")
+        return type_arg is MagiConfig or type_arg is SPECIFY or _is_config_object(type_arg)
 
     def _add(self, section, args, kwargs, magi, group=None):
         """Add an argument to a config section (or to this parser if section is None)."""
-        if self._creates_section(kwargs, magi):
+        if self._creates_section(kwargs):
             return self._add_section(section, args, kwargs, magi)
 
         parser = section.args if section is not None else self
@@ -1299,22 +1314,21 @@ class ArgumentParser(_MagiParserBase, argparse.ArgumentParser):
         return action
 
     def _add_section(self, parent, args, kwargs, magi):
-        """Create a config section for a config=True, ConfigObject, or typed ConfigObject argument (or a container of them)."""
+        """Create a config section for a config (type=MagiConfig), ConfigObject, or typed ConfigObject (type=SPECIFY) argument,
+        or a container of ConfigObjects."""
         kwargs = dict(kwargs)
-        typed = kwargs.get("action") == "specify_type"
+        ctype = kwargs.pop("type")
+        typed = ctype is SPECIFY
         if typed:
-            kwargs.pop("action")
-            if "type" in kwargs:
-                raise MagiConfigError("action='specify_type' cannot be combined with type")
-        if magi.pop("config", False):
-            ctype = MagiConfig
-        elif typed:
             ctype = None
-        else:
-            ctype = kwargs.pop("type")
+        # the action (storing the config file names, preceded by the class for typed args) is set by magiconfig
+        if kwargs.pop("action", "store") != "store":
+            raise MagiConfigError("action is not supported for config, ConfigObject, or typed ConfigObject args")
         container = magi.pop("container", None)
         if container not in (None, list, dict) or container is not None and ctype is MagiConfig:
             raise MagiConfigError("container must be list or dict, and is only supported for ConfigObject args")
+        if (typed or container is not None) and "nargs" in kwargs:
+            raise MagiConfigError("nargs is set by magiconfig for typed ConfigObject and container args")
         prefix = magi.pop("prefix", True)
         if not prefix and parent is not None:
             raise MagiConfigError("prefix=False is only supported for top-level config args")
@@ -1325,7 +1339,7 @@ class ArgumentParser(_MagiParserBase, argparse.ArgumentParser):
             val = magi.pop(key, None)
             if val is not None:
                 if key == "src" and not typed:
-                    raise MagiConfigError("src is only supported for typed ConfigObject args (action='specify_type')")
+                    raise MagiConfigError("src is only supported for typed ConfigObject args (type=SPECIFY)")
                 custom_key = dict(custom[key]) if isinstance(custom.get(key), dict) else {}
                 custom_key.update({"disable": False} if val == ASK else {"default": val})
                 custom[key] = custom_key
@@ -1353,9 +1367,11 @@ class ArgumentParser(_MagiParserBase, argparse.ArgumentParser):
         if container is not None:
             section.element_type = ctype
             section.container_default = kwargs.pop("default", None)
-            kwargs.update(nargs="+", metavar="CONFIG")
+            kwargs["nargs"] = "+"
+            kwargs.setdefault("metavar", "CONFIG")
         elif typed:
-            kwargs.update(nargs="+", metavar=("TYPE", "CONFIG"))
+            kwargs["nargs"] = "+"
+            kwargs.setdefault("metavar", ("TYPE", "CONFIG"))
         else:
             kwargs["type"] = str
         section.config_action = section.config.add_argument(*args, **kwargs)
@@ -1445,6 +1461,7 @@ class ArgumentParser(_MagiParserBase, argparse.ArgumentParser):
     def _add_member(self, section, parser, key, kwargs, group=None):
         """Add a base argument or ConfigObject argument (key = dest) to a section's parser."""
         magi = {k: kwargs.pop(k) for k in _MAGI_KWARGS if k in kwargs}
+        self._section_type(kwargs, magi)
         if magi.get("config_only"):
             args = [key]
         else:
@@ -1656,7 +1673,7 @@ class ArgumentParser(_MagiParserBase, argparse.ArgumentParser):
         return formatter
 
     def _usage_actions(self):
-        """Full usage (all actions) for at most one config=True section; otherwise short usage (config args only)."""
+        """Full usage (all actions) for at most one config section (type=MagiConfig); otherwise short usage (config args only)."""
         sections = list(self._sections())
         full = len(sections) <= 1 and all(section.ctype is MagiConfig for section in sections)
         actions = list(self._actions)

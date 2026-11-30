@@ -256,6 +256,18 @@ def test_nested_prefix_false():
         parser.add_argument("--bad", type=Bad)
 
 
+def test_nested_config_section():
+    class WithConfig(ConfigObject):
+        _arguments = dict(a=dict(type=int, default=1), extra=dict(config=True), more=dict(type=MagiConfig))
+    # nested config sections only keep their known arguments
+    built = WithConfig.build(MagiConfig(extra=MagiConfig(x=1)))
+    assert built == WithConfig(a=1, extra=MagiConfig(), more=MagiConfig())
+    parser = magiconfig.ArgumentParser()
+    parser.add_argument("--w", type=WithConfig)
+    parser.add_argument("--x", type=int, source="w.extra")
+    assert parser.parse_args(["--x", "2"]).w == WithConfig(a=1, extra=MagiConfig(x=2), more=MagiConfig())
+
+
 def test_transient_member():
     class WithTransient(ConfigObject):
         _arguments = dict(a=dict(type=int, default=1), verbose=dict(action="store_true", transient=True))

@@ -1,4 +1,4 @@
-"""Typed ConfigObject args (action="specify_type", src) and containers (container=list/dict)."""
+"""Typed ConfigObject args (type=SPECIFY, src) and containers (container=list/dict)."""
 import argparse
 import os
 import subprocess
@@ -8,7 +8,7 @@ import textwrap
 import pytest
 
 import magiconfig
-from magiconfig import MagiConfig, MagiConfigError, ConfigObject, ASK
+from magiconfig import MagiConfig, MagiConfigError, ConfigObject, ASK, SPECIFY
 from conftest import error_raising, make_config
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -36,7 +36,7 @@ class NotAConfigObject:
 
 class Net(ConfigObject):
     _arguments = dict(
-        backbone=dict(action="specify_type", default=ResNet, help="backbone class and config"),
+        backbone=dict(specify_type=True, default=ResNet, help="backbone class and config"),
         width=dict(type=int, default=1),
     )
 
@@ -44,7 +44,7 @@ class Net(ConfigObject):
 def make_parser(**kwargs):
     parser = error_raising(magiconfig.ArgumentParser(prog="PROG"))
     kwargs.setdefault("default", ResNet)
-    parser.add_argument("-M", "--model", action="specify_type", help="model class and config file", **kwargs)
+    parser.add_argument("-M", "--model", type=SPECIFY, help="model class and config file", **kwargs)
     return parser
 
 
@@ -79,7 +79,7 @@ def test_typed_metavar_help():
     assert "--model.bn" in help_text and "residual network" not in help_text
     assert parser.format_usage() == "usage: PROG [-h] [-M TYPE [CONFIG ...]] [--model.obj OBJ]\n"
     parser = magiconfig.ArgumentParser(prog="PROG", formatter_class=magiconfig.ArgumentDefaultsHelpFormatter)
-    parser.add_argument("--model", action="specify_type", default=ResNet, help="model")
+    parser.add_argument("--model", type=SPECIFY, default=ResNet, help="model")
     assert "model (default: ResNet)" in parser.format_help()
 
 
@@ -185,10 +185,24 @@ def test_typed_name_resolution(tmp_path, monkeypatch):
 
 def test_typed_errors():
     parser = magiconfig.ArgumentParser()
-    with pytest.raises(MagiConfigError, match="cannot be combined with type"):
-        parser.add_argument("--m", action="specify_type", type=ResNet)
+    with pytest.raises(MagiConfigError, match="specify_type=True cannot be combined with type=ResNet"):
+        parser.add_argument("--m", specify_type=True, type=ResNet)
+    with pytest.raises(MagiConfigError, match="config=True cannot be combined with type=SPECIFY"):
+        parser.add_argument("--m", config=True, type=SPECIFY)
+    with pytest.raises(MagiConfigError, match="cannot be combined"):
+        parser.add_argument("--m", config=True, specify_type=True)
+    with pytest.raises(MagiConfigError, match="action is not supported"):
+        parser.add_argument("--m", type=SPECIFY, action="append")
+    with pytest.raises(MagiConfigError, match="action is not supported"):
+        parser.add_argument("--m", type=ResNet, action="store_true")
+    with pytest.raises(MagiConfigError, match="nargs is set by magiconfig"):
+        parser.add_argument("--m", type=SPECIFY, nargs=2)
     with pytest.raises(MagiConfigError, match="src is only supported"):
         parser.add_argument("--p", type=ResNet, src=ASK)
+    # equivalent forms
+    parser.add_argument("--m1", type=SPECIFY, action="store", specify_type=True)
+    parser.add_argument("--m2", type=SPECIFY, metavar=("CLASS", "FILE"))
+    assert "--m2 CLASS [FILE ...]" in parser.format_help()
     parser = make_parser()
     with pytest.raises(MagiConfigError, match="not a ConfigObject"):
         parser._config_parsers["model"].parse([], NotAConfigObject, False)
@@ -196,11 +210,11 @@ def test_typed_errors():
 
 def test_typed_no_class():
     parser = error_raising(magiconfig.ArgumentParser(prog="PROG"))
-    parser.add_argument("--model", action="specify_type")
+    parser.add_argument("--model", specify_type=True)
     assert parser.parse_args([]) == MagiConfig(model=None)
     assert parser.parse_args(["--model", "VGG"]).model == VGG(depth=16, bn=False)
     parser = error_raising(magiconfig.ArgumentParser(prog="PROG"))
-    parser.add_argument("--model", action="specify_type", required=True)
+    parser.add_argument("--model", type=SPECIFY, required=True)
     with pytest.raises(argparse.ArgumentError, match="required"):
         parser.parse_args([])
 
@@ -229,7 +243,7 @@ def test_typed_write_read_file_class(tmp_path):
     models = tmp_path / "models2.py"
     models.write_text("from magiconfig import ConfigObject\nclass M2(ConfigObject):\n    _arguments = dict(size=dict(type=int, default=2))\n")
     parser = error_raising(magiconfig.ArgumentParser(basic=True))
-    parser.add_argument("--model", action="specify_type", src=ASK, choices=["M2"])
+    parser.add_argument("--model", type=SPECIFY, src=ASK, choices=["M2"])
     args = parser.parse_args(["--model", "M2", "--model.src", str(models), "--model.size", "5"])
     out = tmp_path / "out.py"
     parser.write_config(args, str(out))
@@ -245,7 +259,7 @@ def test_typed_write_read_main(tmp_path):
         class Local(magiconfig.ConfigObject):
             _arguments = dict(size=dict(type=int, default=2))
         parser = magiconfig.ArgumentParser(basic=True)
-        parser.add_argument("--model", action="specify_type")
+        parser.add_argument("--model", type=magiconfig.SPECIFY)
         args = parser.parse_args(["--model", "Local", "--model.size", "4"])
         parser.write_config(args, {str(tmp_path / 'out.py')!r})
         print(parser.parse_args(["-C", {str(tmp_path / 'out.py')!r}]) == args, args.model.size)
@@ -265,7 +279,7 @@ class Layer(ConfigObject):
 
 
 class Conv(ConfigObject):
-    _arguments = dict(kernel=dict(type=int, default=3), backbone=dict(action="specify_type", default=ResNet))
+    _arguments = dict(kernel=dict(type=int, default=3), backbone=dict(type=SPECIFY, default=ResNet))
 
 
 class Dense(ConfigObject):
@@ -280,7 +294,7 @@ def list_parser(**kwargs):
 
 def typed_parser(container=dict, **kwargs):
     parser = error_raising(magiconfig.ArgumentParser(prog="PROG"))
-    parser.add_argument("--layers", action="specify_type", container=container, choices=[Conv, Dense], help="layers", **kwargs)
+    parser.add_argument("--layers", specify_type=True, container=container, choices=[Conv, Dense], help="layers", **kwargs)
     return parser
 
 
@@ -385,7 +399,7 @@ def test_container_base_args(tmp_path, monkeypatch):
     other = tmp_path / "other.py"
     other.write_text("from magiconfig import ConfigObject\nclass Conv(ConfigObject):\n    _arguments = dict(k=dict(default=2))\n")
     parser = error_raising(magiconfig.ArgumentParser(prog="PROG"))
-    parser.add_argument("--layers", action="specify_type", container=dict, src=ASK, obj=ASK)
+    parser.add_argument("--layers", type=SPECIFY, container=dict, src=ASK, obj=ASK)
     cfg = make_config(tmp_path / "cfg.py", obj="special", k=9)
     # shared src, per-element override
     args = parser.parse_args([
@@ -439,7 +453,7 @@ def test_container_parse_twice():
 def test_container_write_read(tmp_path):
     for container in (list, dict):
         parser = error_raising(magiconfig.ArgumentParser(basic=True))
-        parser.add_argument("--layers", action="specify_type", container=container, choices=[Conv, Dense])
+        parser.add_argument("--layers", type=SPECIFY, container=container, choices=[Conv, Dense])
         keys = ["0", "1"] if container is list else ["enc", "dec"]
         args = parser.parse_args([f"--layers.{keys[0]}", "Conv", f"--layers.{keys[0]}.kernel", "5", f"--layers.{keys[1]}", "Dense"])
         out = tmp_path / "out.py"

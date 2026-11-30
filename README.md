@@ -116,7 +116,7 @@ See [Example 1](#1-basic-setup).
 
 ### Parse order and hierarchy
 
-Each config argument (`config=True`) or ConfigObject argument (`type=SomeConfigObject`) creates a config section,
+Each config argument (`type=MagiConfig`), ConfigObject argument (`type=SomeConfigObject`), or typed ConfigObject argument (`type=SPECIFY`) creates a config section,
 which has its own internal parsers. The sections are parsed in a fixed hierarchical order:
 ```
 ArgumentParser
@@ -189,20 +189,28 @@ The API of this class is extended with several additional keyword arguments and 
 
 The constructor supports several additional options:
 * `basic`: add a config argument `-C/--config` with `prefix=False` and use it as the default source for subsequent arguments; default = `False`
-* `auto_source`: each new `config=True` argument becomes the default source for subsequent arguments; default = `False`
+* `auto_source`: each new config argument (`type=MagiConfig`) becomes the default source for subsequent arguments; default = `False`
 * `help_depth`: number of levels of config sections to show in the help message (see [Help and usage](#help-and-usage)); default = `None` (all)
 
 The `parents` argument also copies the config sections of magiconfig parents.
 
 #### `add_argument()`
 
-The interface is unchanged from argparse, with these additional keyword arguments:
+The interface is unchanged from argparse. The three kinds of config sections are created by the argument's `type`:
+
+| type | convenience kwarg | meaning |
+|---|---|---|
+| `type=MagiConfig` | `config=True` | a config argument: the argument is a config file (or files, with `nargs`) |
+| `type=SomeConfigObject` | | a [ConfigObject](#configobject-arguments) argument |
+| `type=SPECIFY` | `specify_type=True` | a [typed ConfigObject](#typed-configobject-arguments) argument: the class is chosen on the command line |
+
+The convenience kwargs avoid importing `MagiConfig` or `SPECIFY`; they cannot be combined with a different `type`.
+The `action` (and, for typed and container args, `nargs`) of these arguments is set by magiconfig, so a different `action` is an error.
+
+These additional keyword arguments are supported:
 
 | kwarg | applies to | meaning |
 |---|---|---|
-| `config=True` | config args | the argument is a config file (or files, with `nargs`); creates a config section |
-| `type=SomeConfigObject` | ConfigObject args | creates a config section for a [ConfigObject](#configobject-arguments) |
-| `action="specify_type"` | typed ConfigObject args | the ConfigObject class is chosen on the command line ([typed](#typed-configobject-arguments)) |
 | `container=list` or `dict` | ConfigObject args | a [container](#containers-of-configobjects) of ConfigObjects |
 | `source="A"` | any arg | add the argument to a config section: a full dotted path (`"A.sub"`) or a unique dest |
 | `obj`, `strict`, `src` | config/ConfigObject args | `ASK` enables the corresponding base argument (`--A.obj`, `--A.strict`/`--A.no-strict`, `--A.src`); any other value sets its default |
@@ -237,7 +245,7 @@ Intermixed parsing (`parse_intermixed_args()`) is not supported when there are c
 #### `set_default_source(source), clear_default_source()`
 
 These functions set (or clear) the config section to which subsequent arguments are added if they have no `source`.
-`config=True` arguments always create top-level sections; ConfigObject arguments are nested in the default source.
+Config arguments (`type=MagiConfig`) always create top-level sections; ConfigObject arguments are nested in the default source.
 
 #### `add_mutually_exclusive_group(source=None, **kwargs)`
 
@@ -274,7 +282,7 @@ This allows composing different sets of arguments that can be shared between dif
 python3 test.py -A config1.py --foo 1 -B config2.py --bar a
 ```
 Here, `foo` is an argument added with `source="A"` and `bar` is an argument added with `source="B"`.
-Config sections can also be nested: a `config=True` argument added with `source="A"` creates the section `A.sub` (if its dest is `sub`),
+Config sections can also be nested: a config argument added with `source="A"` creates the section `A.sub` (if its dest is `sub`),
 which a parent config can provide as a file name or an inline `MagiConfig` (`config.sub = "sub.py"` or `config.sub = MagiConfig(...)`).
 See [Example 5](#5-composable-configs).
 
@@ -343,9 +351,9 @@ See [Example 7](#7-proxies-and-inheritance).
 
 #### Typed ConfigObject arguments
 
-With `action="specify_type"`, the class is chosen on the command line, followed by optional config files:
+With `type=SPECIFY` (or `specify_type=True`), the class is chosen on the command line, followed by optional config files:
 ```python
-parser.add_argument("-M", "--model", action="specify_type", default=ResNet, choices=[ResNet, VGG], help="model class and config file")
+parser.add_argument("-M", "--model", type=SPECIFY, default=ResNet, choices=[ResNet, VGG], help="model class and config file")
 ```
 ```
 python script.py --model VGG                           # class only: defaults + sub-flags
@@ -364,10 +372,10 @@ python script.py --model VGG vgg.py --model.depth 16   # class + config file
 
 #### Containers of ConfigObjects
 
-`container=list` or `container=dict` turns a ConfigObject argument (with `type=SomeConfigObject` or `action="specify_type"`) into a container:
+`container=list` or `container=dict` turns a ConfigObject argument (with `type=SomeConfigObject` or `type=SPECIFY`) into a container:
 ```python
 parser.add_argument("--layers", type=Layer, container=list, help="layer configs")
-parser.add_argument("--layers", action="specify_type", container=dict, choices=[Conv, Dense], help="layers")
+parser.add_argument("--layers", type=SPECIFY, container=dict, choices=[Conv, Dense], help="layers")
 ```
 ```
 python script.py --layers layers.py                                  # whole container from a config file
@@ -376,7 +384,7 @@ python script.py --layers.enc Conv conv.py --layers.dec Dense --layers.dec.units
 python script.py --layers.0 --layers.0.dim 10 --layers.1 --layers.1.dim 5            # one class, no config files
 ```
 * `--layers CONFIG [CONFIG ...]`: container config files, whose object is the whole list or dict (several files are joined by index or key).
-* `--layers.<index|key> VALUE`: creates or replaces one element: `[CONFIG ...]` for one class, or `TYPE [CONFIG ...]` for `specify_type`.
+* `--layers.<index|key> VALUE`: creates or replaces one element: `[CONFIG ...]` for one class, or `TYPE [CONFIG ...]` for `type=SPECIFY`.
   List indices must be existing or the next index (appending); a new dict key adds an element.
 * `--layers.<index|key>.<arg>`: an argument of that element. These never create an element on their own.
 * Element values (in container config files, parent configs, or `default`) have the same forms as single (typed) ConfigObject values,
@@ -519,14 +527,14 @@ magiconfig v3 is a clean break from v2: the v2-specific interfaces were removed 
 | v2 | v3 |
 |---|---|
 | `ArgumentParser(config_options=MagiConfigOptions())` | `ArgumentParser(basic=True)` |
-| `MagiConfigOptions(args=["-c"], ...)` | `add_argument("-c", config=True, prefix=False, ...)` + `set_default_source("c")` |
+| `MagiConfigOptions(args=["-c"], ...)` | `add_argument("-c", type=MagiConfig, prefix=False, ...)` (or `config=True`) + `set_default_source("c")` |
 | `MagiConfigOptions(help=..., required=..., default=..., dest=...)` | the corresponding `add_argument()` kwargs of the config argument |
 | `MagiConfigOptions(obj="cfg")` | `obj="cfg"` |
 | `MagiConfigOptions(obj_args=["--obj"])` | `obj=ASK` (gives `--obj` with `prefix=False`) |
 | `MagiConfigOptions(strict=True)` | `strict=True` |
 | `MagiConfigOptions(strict_args=["--strict"])` | `strict=ASK` (gives `--strict`/`--no-strict` with `prefix=False`) |
 | `obj_help`, `strict_help`, etc. | `custom=dict(obj=dict(help=...))` |
-| `set_config_options()`, `copy_config_options()`, `remove_config_options()` | `remove_argument("-C")` and `add_argument(..., config=True)` |
+| `set_config_options()`, `copy_config_options()`, `remove_config_options()` | `remove_argument("-C")` and `add_argument(..., type=MagiConfig)` |
 | `add_config_argument(arg, **kwargs)` | `add_argument(arg, config_only=True, **kwargs)` |
 | `remove_config_argument(arg)` | `remove_argument(arg)` |
 | `parse_config()` | internal (`_parse_config()`) |
@@ -919,18 +927,20 @@ hello, magiconfig!
 ## Development
 
 The tests use [pytest](https://pytest.org) and include the upstream argparse tests for the running Python version
-(modified to use `magiconfig.ArgumentParser`; downloading them requires network access).
+(modified to use `magiconfig.ArgumentParser`).
 Run all tests with:
 ```
 ./ci/run_tests.sh
 ```
 Any extra arguments are passed to pytest. The script does not install anything; for example, with [uv](https://docs.astral.sh/uv/):
 ```
-uv run --no-project --python 3.13 --with pytest ci/run_tests.sh
+uv run --no-project --managed-python --python 3.13 --with pytest ci/run_tests.sh
 ```
-The upstream argparse tests require the CPython `test` package; if it is not available (e.g. in uv-managed Python builds), they are skipped,
-unless `MAGICONFIG_REQUIRE_ARGPARSE_TESTS=1` is set (as in CI).
-The GitHub Actions workflow runs the same script for each supported Python version.
+The upstream argparse tests require the CPython `test` package; if it is not installed (e.g. in uv-managed Python builds),
+it is extracted from the matching CPython source release into `tests/cpython-{version}/`.
+Downloading these files requires network access.
+If the `test` package is still unavailable, the upstream argparse tests are skipped, unless `MAGICONFIG_REQUIRE_ARGPARSE_TESTS=1` is set (as in CI).
+The GitHub Actions workflow runs the same command (with uv) for each supported Python version.
 
 The package is built and published with [flit](https://flit.pypa.io):
 ```
@@ -945,3 +955,4 @@ This project owes inspiration (and in some cases code) to:
 * [ConfigArgParse](https://github.com/bw2/ConfigArgParse)
 * [configurati](https://github.com/duckworthd/configurati)
 * [WMCore](https://github.com/dmwm/WMCore)
+* [click](https://click.palletsprojects.com/en/stable/) (app layer)

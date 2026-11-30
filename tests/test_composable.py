@@ -20,7 +20,7 @@ def configs(tmp_path):
 
 def make_parser(**kwargs):
     parser = error_raising(magiconfig.ArgumentParser(prog="PROG", **kwargs))
-    parser.add_argument("-A", config=True)
+    parser.add_argument("-A", type=MagiConfig)
     parser.add_argument("--foo", type=int, default=0, source="A")
     parser.add_argument("-B", config=True)
     parser.add_argument("--bar", default="none", source="B")
@@ -101,7 +101,7 @@ def test_default_source(configs):
 
 def test_auto_source(configs):
     parser = error_raising(magiconfig.ArgumentParser(auto_source=True))
-    parser.add_argument("-A", config=True)
+    parser.add_argument("-A", type=MagiConfig)
     parser.add_argument("--foo", type=int)
     parser.add_argument("-B", config=True)
     parser.add_argument("--bar")

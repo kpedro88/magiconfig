@@ -13,8 +13,5 @@ jobs:
       MAGICONFIG_REQUIRE_ARGPARSE_TESTS: 1
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: python -m pip install pytest
-      - run: ./ci/run_tests.sh
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --no-project --managed-python --python ${{ matrix.python-version }} --with pytest ci/run_tests.sh

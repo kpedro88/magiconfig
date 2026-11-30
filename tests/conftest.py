@@ -1,5 +1,7 @@
 import argparse
+import importlib
 import os
+import platform
 import sys
 import types
 
@@ -38,11 +40,20 @@ def fixed_columns(monkeypatch):
 
 
 # The upstream argparse tests need the CPython "test" package, which some interpreter builds (e.g. uv-managed ones) omit.
-# Skip them visibly in that case, unless MAGICONFIG_REQUIRE_ARGPARSE_TESTS=1 (as in CI), which turns it into an error.
+# setup_test_argparse.py then extracts it from the CPython source release into tests/cpython-{version}/.
+# If it is still unavailable, skip these tests visibly, unless MAGICONFIG_REQUIRE_ARGPARSE_TESTS=1 (as in CI),
+# which turns it into an error.
 collect_ignore = []
+collect_ignore_glob = ["cpython-*"]
 _argparse_tests_skipped = False
 try:
-    import test.support  # noqa: F401
+    importlib.import_module("test.support")
+except ImportError:
+    sys.path.insert(0, os.path.join(TESTS_DIR, f"cpython-{platform.python_version()}"))
+    for name in ("test", "test.support"):
+        sys.modules.pop(name, None)
+try:
+    importlib.import_module("test.support")
 except ImportError:
     if os.environ.get("MAGICONFIG_REQUIRE_ARGPARSE_TESTS") == "1":
         raise RuntimeError("CPython test package unavailable, but MAGICONFIG_REQUIRE_ARGPARSE_TESTS=1")

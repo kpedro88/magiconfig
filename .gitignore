@@ -130,4 +130,5 @@ dmypy.json
 
 # custom
 /tests/test_argparse_magiconfig.py
+/tests/cpython-*/
 /examples/*_out*.py
